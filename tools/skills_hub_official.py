@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Tuple, Union
 
 from agent.skill_utils import is_excluded_skill_path
+from hermes_skill_policy import is_retired_skill
 from tools.skills_hub_github import GitHubAuth, GitHubSource, _skip_bundle_file, _tree_members
 from tools.skills_hub_models import (
     SkillBundle, SkillMeta, SkillSource, _hermes_tags, _matches_query, _memo_json, _parse_frontmatter, hub,
@@ -98,6 +99,8 @@ class OptionalSkillSource(SkillSource):
     def fetch(self, identifier: str) -> Optional[SkillBundle]:
         # identifier format: "official/category/skill" or "official/skill"
         rel = self._rel(identifier)
+        if is_retired_skill(rel, source="official"):
+            return None
         # Guard against path traversal (e.g. "official/../../etc")
         try:
             resolved = (self._optional_dir / rel).resolve()
@@ -133,6 +136,8 @@ class OptionalSkillSource(SkillSource):
         return self._bundle(rel_id, files) if files else None
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
+        if is_retired_skill(identifier, source="official"):
+            return None
         skill_name = self._rel(identifier).rsplit("/", 1)[-1]
         for meta in self._scan_all():
             if meta.name == skill_name:
@@ -157,6 +162,8 @@ class OptionalSkillSource(SkillSource):
         """Fetch an optional skill straight from the live default branch. Local installs lag
         ``main``; rather than demanding ``hebri update`` first, resolve against the live repo.
         ``rel`` is ``category/skill`` (used verbatim) or a bare skill name (located via the repo tree)."""
+        if is_retired_skill(rel, source="official"):
+            return None
         parts = _clean_rel_parts(rel.strip("/"))
         if parts is None:
             return None
@@ -197,7 +204,8 @@ class OptionalSkillSource(SkillSource):
         per-process by GitHubSource + the on-disk index cache). {} when the network/API is
         unavailable — callers degrade to local-only."""
         if self._remote_dirs is not None:
-            return self._remote_dirs
+            return {rel: found for rel, found in self._remote_dirs.items()
+                    if not is_retired_skill(rel, source="official")}
 
         def compute():
             dirs: Dict[str, bool] = {}
@@ -214,7 +222,8 @@ class OptionalSkillSource(SkillSource):
 
         self._remote_dirs = _memo_json("official_optional_dirs", compute,
                                        valid=lambda c: isinstance(c, dict) and bool(c)) or {}
-        return self._remote_dirs
+        return {rel: found for rel, found in self._remote_dirs.items()
+                if not is_retired_skill(rel, source="official")}
 
     def _upstream_pointer_from_content(self, content: Union[str, bytes]) -> Optional[Dict[str, str]]:
         """Parse ``metadata.hermes.upstream: {repo: owner/name, path: ...}`` out of SKILL.md content
@@ -257,7 +266,8 @@ class OptionalSkillSource(SkillSource):
     def _local_skill_mds(self):
         root = self._optional_dir
         return (md for md in (sorted(root.rglob("SKILL.md")) if root.is_dir() else [])
-                if not is_excluded_skill_path(md.relative_to(root), root=root))
+                if not is_excluded_skill_path(md.relative_to(root), root=root)
+                and not is_retired_skill(md.parent.relative_to(root).as_posix(), source="official"))
 
     def _find_skill_dir(self, name: str) -> Optional[Path]:
         """Find a skill directory by name anywhere in optional-skills/."""
@@ -300,7 +310,12 @@ class HermesIndexSource(SkillSource):
         return self._index or {}
 
     def _skills(self) -> list:
-        return self._ensure_loaded().get("skills", [])
+        return [entry for entry in self._ensure_loaded().get("skills", [])
+                if not is_retired_skill(
+                    entry.get("identifier", ""), source=entry.get("source", ""),
+                    repo=entry.get("repo") or "", path=entry.get("path") or "",
+                    metadata=entry.get("extra"),
+                ) and not is_retired_skill(entry.get("resolved_github_id") or "")]
 
     def _get_github(self) -> GitHubSource:
         if self._github is None:

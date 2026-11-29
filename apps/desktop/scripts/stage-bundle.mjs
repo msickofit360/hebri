@@ -53,6 +53,16 @@ function isExcluded(relParts) {
     return true
   }
 
+  // Unbroker's broker dataset is non-commercial. Keep it out of distributed
+  // runtimes even if a later upstream sync restores the optional skill.
+  if (
+    relParts[0] === "optional-skills" &&
+    relParts[1] === "security" &&
+    relParts[2] === "unbroker"
+  ) {
+    return true
+  }
+
   if (
     relParts[0] === "apps" &&
     relParts[1] === "desktop" &&

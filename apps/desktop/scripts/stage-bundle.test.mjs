@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'vitest'
 
-test('stages runtime files while excluding desktop release output directories', () => {
+test('stages runtime files without build artifacts or retired Unbroker data', () => {
   const repo = mkdtempSync(join(tmpdir(), 'hebri-source-stage-'))
   const scriptPath = join(repo, 'apps/desktop/scripts/stage-bundle.mjs')
   const output = join(repo, 'apps/desktop/build/hebri-source')
@@ -15,7 +15,13 @@ test('stages runtime files while excluding desktop release output directories', 
   const runtime = [
     'apps/desktop/electron/release-updater.ts',
     'apps/desktop/release-notes.md',
-    'skills/release2/SKILL.md'
+    'skills/release2/SKILL.md',
+    'optional-skills/security/other-skill/SKILL.md'
+  ]
+  const retired = [
+    'optional-skills/security/unbroker/SKILL.md',
+    'optional-skills/security/unbroker/references/brokers/sample.json',
+    'optional-skills/security/unbroker/scripts/badbool.py'
   ]
   try {
     mkdirSync(dirname(scriptPath), { recursive: true })
@@ -23,6 +29,7 @@ test('stages runtime files while excluding desktop release output directories', 
     for (const name of [
       ...artifacts,
       ...runtime,
+      ...retired,
       'scripts/install.sh',
       'scripts/install.ps1',
       'cli.py',
@@ -34,9 +41,15 @@ test('stages runtime files while excluding desktop release output directories', 
       writeFileSync(join(repo, name), name)
     }
     writeFileSync(join(repo, 'plugins/memory/keelindex/UPSTREAM.json'), JSON.stringify({ files: [] }))
+    // A previously staged runtime must not retain the retired payload either.
+    for (const name of retired) {
+      mkdirSync(dirname(join(output, name)), { recursive: true })
+      writeFileSync(join(output, name), 'previous release')
+    }
     execFileSync(process.execPath, [scriptPath])
 
-    for (const name of artifacts) assert.equal(existsSync(join(output, name)), false, name)
+    for (const name of [...artifacts, ...retired]) assert.equal(existsSync(join(output, name)), false, name)
+    assert.equal(existsSync(join(output, 'optional-skills/security/unbroker')), false)
     for (const name of runtime) assert.equal(readFileSync(join(output, name), 'utf8'), name)
   } finally {
     rmSync(repo, { recursive: true, force: true })

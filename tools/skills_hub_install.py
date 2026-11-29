@@ -14,6 +14,7 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
+from hermes_skill_policy import RETIRED_SKILL_MESSAGE, is_retired_skill
 from tools.skills_guard import ScanResult, content_hash
 from tools.skills_hub_github import GitHubAuth
 from tools.skills_hub_models import (
@@ -60,6 +61,8 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
 def quarantine_bundle(bundle: SkillBundle) -> Path:
     """Write a skill bundle to the quarantine directory for scanning."""
     from tools.skills_hub import _quarantine_dir, ensure_hub_dirs
+    if is_retired_skill(bundle.identifier, source=bundle.source, metadata=bundle.metadata):
+        raise ValueError(RETIRED_SKILL_MESSAGE)
     ensure_hub_dirs()
     skill_name = _validate_skill_name(bundle.name)
     # Validate every path before touching disk so a bad member aborts cleanly.
@@ -146,6 +149,8 @@ def install_from_quarantine(
 ) -> Path:
     """Move a scanned skill from quarantine into the skills directory."""
     from tools.skills_hub import HubLockFile, _quarantine_dir, _skills_dir, append_audit_log
+    if is_retired_skill(bundle.identifier, source=bundle.source, metadata=bundle.metadata):
+        raise ValueError(RETIRED_SKILL_MESSAGE)
     safe_skill_name = _validate_skill_name(skill_name)
     safe_category = _validate_install_parent_path(category) if category else ""
     quarantine_resolved = quarantine_path.resolve()
@@ -283,6 +288,9 @@ def check_for_skill_updates(
     for entry in installed:
         identifier, source_name = entry.get("identifier", ""), entry.get("source", "")
         row = {"name": entry.get("name", ""), "identifier": identifier, "source": source_name}
+        if is_retired_skill(identifier, source=source_name, metadata=entry.get("metadata")):
+            results.append({**row, "status": "unavailable", "reason": RETIRED_SKILL_MESSAGE})
+            continue
         try:
             install_dir = _resolve_lock_install_path(
                 entry.get("install_path", ""), entry.get("name", "skill"))

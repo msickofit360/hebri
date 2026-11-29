@@ -107,6 +107,13 @@ jobs:
           tests/hermes_cli/test_kanban_task_roundtrip.py
           tests/hermes_cli/test_device_collaboration.py
           --tb=short -v -o faulthandler_timeout=30
+      - name: Test retired skill installation and profile upgrades
+        shell: bash
+        run: >-
+          bash scripts/run_tests.sh
+          tests/tools/test_retired_supplied_skills.py
+          tests/tools/test_unbroker_retirement.py
+          --tb=short
 
   quality:
     needs: [validate-version, context-regressions, keel-memory]
