@@ -11,6 +11,7 @@ from urllib.parse import quote
 import httpx
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_skill_policy import is_retired_skill
 from agent.retry_utils import parse_retry_after_seconds
 from tools.skills_guard import TRUSTED_REPOS
 from tools.skills_hub_models import (
@@ -266,6 +267,8 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split
+        if is_retired_skill(repo=repo, path=skill_path):
+            return None
         skill_dir = skill_path.rstrip("/")
         # Resolve the tree FIRST so every byte fetch — SKILL.md included — is pinned to the
         # same revision; an unpinned /contents fetch floats to HEAD and can serve bytes newer
@@ -363,6 +366,8 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split[0], split[1].rstrip("/")
+        if is_retired_skill(repo=repo, path=skill_path):
+            return None
         content = self._fetch_file_content(repo, _skill_file_path(skill_path))
         if not content:
             return None
@@ -386,7 +391,9 @@ class GitHubSource(SkillSource):
         cache_key = _tap_cache_key(repo, path, bucket)
         cached = _cached_metas(cache_key)
         if cached is not None:
-            return cached
+            return [meta for meta in cached if not is_retired_skill(
+                meta.identifier, source=meta.source, repo=meta.repo or "", path=meta.path or "",
+            )]
         resp = self._github_get(f"{_API}/{repo}/contents/{path.rstrip('/')}")
         if resp is None or resp.status_code != 200:
             return []

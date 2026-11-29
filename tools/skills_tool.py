@@ -536,6 +536,12 @@ def _locate_skill(name: str, local_category_name: Optional[str], project_dirs: l
             hint="Pass the full relative path instead of the bare name (e.g., 'category/skill-name'), "
             "or rename one of the colliding skills so each name is unique."), None, None
     skill_dir, skill_md = candidates[0] if candidates else (None, None)
+    if skill_md is not None:
+        from agent.skill_retirement import is_retired_skill_path
+        from hermes_skill_policy import RETIRED_SKILL_MESSAGE
+        owner = _owning_search_dir(skill_md, all_dirs)
+        if owner is not None and is_retired_skill_path(skill_md, root=owner):
+            return _fail(RETIRED_SKILL_MESSAGE, hint="Your files have been preserved. Stop existing Unbroker jobs and start a new chat."), None, None
     # Quarantine gate: a project-tier skill with a dangerous scan verdict must not
     # load even by explicit name (same chokepoint the index and skills_list use).
     if skill_md is not None and project_dirs:

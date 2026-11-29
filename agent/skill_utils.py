@@ -785,12 +785,17 @@ def iter_skill_index_files(skills_dir: Path, filename: str):
     EXCLUDED_SKILL_DIRS and support dirs of skill roots. Org mirrors are
     TOKEN-GATED: only the active org's subdir is walked, so leaving an org
     stops its skills resolving without manual cleanup."""
+    from agent.skill_retirement import is_retired_skill_path, retired_install_paths
     skills_dir_str = str(skills_dir)
+    retired = retired_install_paths(skills_dir)
     active_org = read_active_org_id(skills_dir)
     org_root = os.path.join(skills_dir_str, ORG_MIRROR_DIR_NAME)
     matches: list[str] = []
     for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
         has_skill_md = "SKILL.md" in files
+        if has_skill_md and is_retired_skill_path(Path(root) / "SKILL.md", root=skills_dir, receipts=retired):
+            dirs[:] = []
+            continue
         if root == skills_dir_str and ORG_MIRROR_DIR_NAME in dirs and active_org is None:
             dirs.remove(ORG_MIRROR_DIR_NAME)
         elif root == org_root:
