@@ -29,6 +29,9 @@ const OUT_DIR = resolve(DESKTOP_ROOT, "build", "hebri-source");
 // Top-level entries that are dev-only or build artifacts — never ship.
 const EXCLUDE_TOP = new Set([
   "tests",
+  "test_durations.json",
+  // Windows may create this literal directory when test workers have a clean environment.
+  "%SystemDrive%",
   "website",
   "evals",
   "node_modules",

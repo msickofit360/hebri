@@ -16,6 +16,7 @@ test('stages runtime files while excluding local caches and release output', () 
   artifacts.push('apps/desktop/test-results/trace.zip', 'apps/desktop/playwright-report/index.html', 'apps/desktop/blob-report/report.zip', 'apps/desktop/tsconfig.e2e.tsbuildinfo')
   artifacts.push('.uv-cache/archive-v0/debugpy/inject.exe', 'apps/desktop/.uv-cache/archive-v0/debugpy/inject.exe')
   artifacts.push('.ruff_cache/cache.db', 'apps/desktop/.ruff_cache/cache.db')
+  artifacts.push('test_durations.json', '%SystemDrive%/ProgramData/Microsoft/Windows/Caches/cversions.2.db')
   artifacts.push('hermes_agent.egg-info/PKG-INFO', 'apps/desktop/local.egg-info/PKG-INFO')
   const runtime = [
     'apps/desktop/electron/release-updater.ts',
