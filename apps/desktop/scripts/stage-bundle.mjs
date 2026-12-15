@@ -43,7 +43,7 @@ const EXCLUDE_TOP = new Set([
 
 // Directory names skipped anywhere in the tree.
 const EXCLUDE_DIRS = new Set([
-  "node_modules", "__pycache__", ".pytest_cache", ".tmp", ".venv", ".uv-cache", ".git",
+  "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".tmp", ".venv", ".uv-cache", ".git",
   ".hermes", ".hebri", ".aws", ".ssh",
   "test-results", "playwright-report", "blob-report",
 ]);
@@ -55,6 +55,9 @@ const DESKTOP_EXCLUDE = new Set(["dist", "build", "release"]);
 function isExcluded(relParts) {
   const name = relParts[relParts.length - 1]
   if (name.endsWith('.tsbuildinfo')) return true
+  // Editable Python installs generate this metadata; the staged source must
+  // carry project metadata from pyproject.toml instead of a local build copy.
+  if (name.endsWith('.egg-info')) return true
   // Local packaging must never turn developer credentials into resources.
   // Keep documented templates; active .env files are never runtime source.
   if ((name === '.env' || name.startsWith('.env.')) && !/\.(example|sample|template)$/.test(name)) {
