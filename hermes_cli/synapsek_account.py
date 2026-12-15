@@ -37,7 +37,8 @@ def account_entry(root: Path) -> Path:
 
 
 def run_account(action: str, *, home: Path | None = None, on_authorize: Callable[[str], None] | None = None,
-                body=None, expected_user_id: str | None = None, timeout: float = 420):
+                body=None, expected_user_id: str | None = None, timeout: float = 420,
+                request_id: str | None = None):
     """Run the existing PKCE controller with a cross-process rotation lock.
 
     Tokens travel only through private child pipes and the OS-encrypted store.
@@ -58,7 +59,7 @@ def run_account(action: str, *, home: Path | None = None, on_authorize: Callable
     from tools.environments.local import served_profile_child_env
     env = served_profile_child_env(dict(os.environ), target_home=home)
     request = {"action": action, "home": str(home), "root": str(root), "python": sys.executable,
-               "body": body, "expectedUserId": expected_user_id, "requestId": str(uuid.uuid4())}
+               "body": body, "expectedUserId": expected_user_id, "requestId": request_id or str(uuid.uuid4())}
     try:
         with _auth_store_lock(timeout_seconds=30, target_path=store.file):
             process = subprocess.Popen([node, str(entry)], cwd=root, env=env, stdin=subprocess.PIPE,
