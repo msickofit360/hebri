@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import sys
+import uuid
 
 import httpx
 import pytest
@@ -158,6 +159,82 @@ def test_bridge_auth_retries_owner_binding_and_tool_stream(tmp_path, monkeypatch
             owner[0] = "user-b"
             assert client.get("/models", headers=headers).status_code == 409
     finally:
+        server.shutdown(); server.server_close()
+
+
+def test_managed_bridge_preserves_one_paid_request_identity_after_lost_response(tmp_path):
+    from hermes_cli.synapsek_bridge import start_bridge
+    from hermes_cli.synapsek_account import AccountError
+
+    paid_ids = set()
+    seen_ids = []
+
+    def account(action, **kwargs):
+        if action == "status":
+            return {"state": "signed_in", "account": {"userId": "test-owner"}}
+        if kwargs["body"].get("too_large"):
+            raise AccountError("request_too_large")
+        request_id = kwargs["request_id"]
+        seen_ids.append(request_id)
+        if request_id in paid_ids:
+            raise AccountError("request_already_submitted")
+        paid_ids.add(request_id)
+        raise RuntimeError("accepted, but response lost")
+
+    server, credentials = start_bridge(tmp_path, account)
+    headers = {"Authorization": f"Bearer {credentials['api_key']}",
+               "X-Hebri-Managed-Request-Id": str(uuid.uuid4())}
+    try:
+        with httpx.Client(base_url=credentials["base_url"], trust_env=False) as client:
+            invalid = client.post("/chat/completions", headers={**headers,
+                                  "X-Hebri-Managed-Request-Id": "invalid"}, json={"stream": False})
+            assert invalid.status_code == 400
+            assert not seen_ids
+            oversized = client.post("/chat/completions", headers=headers, json={"stream": False, "too_large": True})
+            assert oversized.status_code == 413
+            assert not seen_ids
+            assert client.post("/chat/completions", headers=headers, json={"stream": False}).status_code == 503
+            assert client.post("/chat/completions", headers=headers, json={"stream": False}).status_code == 409
+        assert seen_ids == [headers["X-Hebri-Managed-Request-Id"]] * 2
+        assert paid_ids == {headers["X-Hebri-Managed-Request-Id"]}
+    finally:
+        server.shutdown(); server.server_close()
+
+
+def test_managed_agent_stops_uncertain_result_without_retry_or_fallback(tmp_path):
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    from hermes_cli.synapsek_bridge import start_bridge
+    from run_agent import AIAgent
+
+    paid_ids = []
+
+    def account(action, **kwargs):
+        if action == "status":
+            return {"state": "signed_in", "account": {"userId": "test-owner"}}
+        paid_ids.append(kwargs["request_id"])
+        raise RuntimeError("accepted, but response lost")
+
+    server, credentials = start_bridge(tmp_path, account)
+    home_token = set_hermes_home_override(tmp_path)
+    (tmp_path / "config.yaml").write_text("agent:\n  api_max_retries: 3\n  auto_recovery_cycles: 0\n")
+    agent = None
+    try:
+        agent = AIAgent(model="synapsek-auto", provider="synapsek",
+                        api_key=credentials["api_key"], base_url=credentials["base_url"],
+                        fallback_model={"provider": "custom", "model": "fallback-fixture",
+                                        "base_url": "http://127.0.0.1:9/v1", "api_key": "fixture"},
+                        enabled_toolsets=[], quiet_mode=True, skip_memory=True,
+                        skip_context_files=True, skip_background_review=True,
+                        max_tokens=256, session_id="managed-recovery-test")
+        result = agent.run_conversation("Give a short answer.")
+        assert result["failure_reason"] == "managed_request_outcome_unknown"
+        assert result["failure_retryable"] is False
+        assert agent.provider == "synapsek"
+        assert len(paid_ids) == 1
+        assert uuid.UUID(paid_ids[0]).version == 4
+    finally:
+        agent and agent.close()
+        reset_hermes_home_override(home_token)
         server.shutdown(); server.server_close()
 
 

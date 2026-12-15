@@ -127,6 +127,29 @@ def handle_api_error(
         reason=classified.reason.value,
     )
 
+    # An accepted managed generation can lose its response. A fresh attempt or a
+    # fallback provider could then charge again, even if the local SDK retry guard
+    # blocked retries on the same HTTP call. Only a confirmed pre-reservation
+    # rejection (such as 413) may enter the ordinary recovery ladder.
+    if getattr(agent, "provider", None) == "synapsek" and (
+        status_code == 409
+        or status_code is not None and status_code >= 500
+        or status_code is None and (
+            classified.reason in {
+                FailoverReason.timeout, FailoverReason.server_error, FailoverReason.overloaded,
+            } or classified.reason == FailoverReason.unknown and not _is_local_validation_error(api_error)
+        )
+    ):
+        summary = (
+            "The managed request outcome could not be confirmed. Hebri stopped without "
+            "retrying or switching providers. Check account usage before starting a new request."
+        )
+        return _verdict("return", {
+            "final_response": summary, "messages": messages, "api_calls": api_call_count,
+            "completed": False, "failed": True, "error": summary,
+            "failure_reason": "managed_request_outcome_unknown", "failure_retryable": False,
+        })
+
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
         messages=messages, api_messages=api_messages,

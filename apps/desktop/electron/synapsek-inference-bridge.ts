@@ -65,6 +65,15 @@ export async function startSynapsekInferenceBridge(account: ManagedAccount) {
       return
     }
 
+    const suppliedRequestId = completion ? req.headers['x-hebri-managed-request-id'] : undefined
+    if (suppliedRequestId !== undefined &&
+        (typeof suppliedRequestId !== 'string' ||
+         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(suppliedRequestId))) {
+      fail(400, 'invalid_request_id')
+
+      return
+    }
+
     const cancelled = new AbortController()
     const disconnect = () => { if (!res.writableEnded) cancelled.abort() }
     res.once('close', disconnect)
@@ -121,7 +130,8 @@ export async function startSynapsekInferenceBridge(account: ManagedAccount) {
         return
       }
       cancelled.signal.throwIfAborted()
-      const result = await account.managedRequest(models ? 'models' : 'completion', body, randomUUID(), owner, cancelled.signal)
+      const result = await account.managedRequest(models ? 'models' : 'completion', body,
+        typeof suppliedRequestId === 'string' ? suppliedRequestId : randomUUID(), owner, cancelled.signal)
 
       if (result instanceof Response) {
         if (!completion || body?.stream !== true || !result.body || !result.headers.get('content-type')?.startsWith('text/event-stream')) {
@@ -202,6 +212,8 @@ export async function startSynapsekInferenceBridge(account: ManagedAccount) {
       const status =
         code === 'shared_budget_exhausted'
           ? 402
+          : code === 'request_too_large'
+            ? 413
           : ['request_already_submitted', 'restart_after_account_switch'].includes(code)
             ? 409
             : [
@@ -290,6 +302,7 @@ async function readManagedJson(response: Response) {
       const codes = [
         'reasoning_required',
         'invalid_completion',
+        'request_too_large',
         'idempotency_key_required',
         'shared_budget_exhausted',
         'request_already_submitted',

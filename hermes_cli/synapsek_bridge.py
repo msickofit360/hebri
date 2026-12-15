@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import threading
 import time
+from uuid import UUID
 
 from hermes_cli.synapsek_account import AccountError, run_account
 from hermes_cli.synapsek_store import AccountStore
@@ -91,6 +92,16 @@ def start_bridge(home: Path, account_call=run_account):
                 return self.fail(404, "not_found")
             if self.headers.get("x-stainless-retry-count", "0") != "0":
                 return self.fail(409, "automatic_retry_disabled")
+            request_id = None
+            if action == "completion" and "X-Hebri-Managed-Request-Id" in self.headers:
+                raw_id = self.headers.get("X-Hebri-Managed-Request-Id")
+                try:
+                    parsed_id = UUID(raw_id)
+                    request_id = str(parsed_id)
+                except (ValueError, AttributeError, TypeError):
+                    return self.fail(400, "invalid_request_id")
+                if parsed_id.version != 4 or request_id != raw_id:
+                    return self.fail(400, "invalid_request_id")
             body = None
             if action in {"completion", "connectors"}:
                 try:
@@ -111,7 +122,8 @@ def start_bridge(home: Path, account_call=run_account):
                         if view.get("state") != "signed_in":
                             raise AccountError("inference_not_enabled")
                         owner.append(view["account"]["userId"])
-                result = account_call(action, home=home, body=body, expected_user_id=owner[0], timeout=180)
+                result = account_call(action, home=home, body=body, expected_user_id=owner[0], timeout=180,
+                                      **({"request_id": request_id} if request_id else {}))
                 if action == "completion" and body and body.get("stream"):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -125,7 +137,8 @@ def start_bridge(home: Path, account_call=run_account):
             except AccountError as exc:
                 statuses = {"shared_budget_exhausted": 402, "inference_not_enabled": 403,
                             "personal_paid_plan_required": 403, "request_already_submitted": 409,
-                            "account_mismatch": 409, "too_many_requests": 429}
+                            "account_mismatch": 409, "too_many_requests": 429,
+                            "request_too_large": 413}
                 self.fail(statuses.get(str(exc), 400), str(exc))
             except Exception:
                 self.fail(503, "managed_inference_unavailable")

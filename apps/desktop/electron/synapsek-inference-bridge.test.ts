@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { AccountError } from './synapsek-account'
@@ -27,26 +29,59 @@ it('propagates Stop before managed response headers arrive', async () => {
   expect((await call).name).toBe('AbortError')
 })
 
-it.each(['invalid_completion', 'reasoning_required'])('retains %s as a recoverable 400 instead of a service outage', async code => {
-  const originalFetch = globalThis.fetch
+it.each([['invalid_completion', 400], ['reasoning_required', 400], ['request_too_large', 413]] as const)(
+  'retains %s as an explicit rejection instead of a service outage', async (code, status) => {
+    const originalFetch = globalThis.fetch
+    const bridge = await startSynapsekInferenceBridge({
+      status: async () => ({ state: 'signed_in', account: { userId: 'qa' } }),
+      managedRequest: async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ code }, { status })))
+        try { return await managedInferenceJson('https://fixture.invalid/completion', {}) }
+        finally { vi.stubGlobal('fetch', originalFetch) }
+      }
+    })
+    close = bridge.close
+    const response = await originalFetch(`${bridge.env.HEBRI_SYNAPSEK_BRIDGE_URL}/chat/completions`, {
+      method: 'POST', headers: { Authorization: `Bearer ${bridge.env.HEBRI_SYNAPSEK_BRIDGE_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stream: false })
+    })
+    expect(response.status).toBe(status)
+    const error = (await response.json()).error
+    expect(error.code).toBe(code)
+    if (code === 'reasoning_required') {
+      expect(error.message).toBe('Reasoning is required and cannot be disabled.')
+    }
+    vi.unstubAllGlobals()
+  }
+)
+
+it('reuses an agent call identity after an uncertain result and rejects invalid identities', async () => {
+  const paidIds = new Set<string>()
+  const managedRequest = vi.fn(async (_action: string, _body: unknown, requestId?: string) => {
+    if (paidIds.has(requestId!)) {
+      throw new AccountError('request_already_submitted')
+    }
+    paidIds.add(requestId!)
+    throw new AccountError('managed_inference_unavailable') // accepted; response was lost
+  })
   const bridge = await startSynapsekInferenceBridge({
     status: async () => ({ state: 'signed_in', account: { userId: 'qa' } }),
-    managedRequest: async () => {
-      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ code }, { status: 400 })))
-      try { return await managedInferenceJson('https://fixture.invalid/completion', {}) }
-      finally { vi.stubGlobal('fetch', originalFetch) }
-    }
+    managedRequest
   })
   close = bridge.close
-  const response = await originalFetch(`${bridge.env.HEBRI_SYNAPSEK_BRIDGE_URL}/chat/completions`, {
-    method: 'POST', headers: { Authorization: `Bearer ${bridge.env.HEBRI_SYNAPSEK_BRIDGE_TOKEN}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ stream: false })
+  const send = (requestId: string) => fetch(`${bridge.env.HEBRI_SYNAPSEK_BRIDGE_URL}/chat/completions`, {
+    method: 'POST', headers: {
+      Authorization: `Bearer ${bridge.env.HEBRI_SYNAPSEK_BRIDGE_TOKEN}`,
+      'Content-Type': 'application/json', 'X-Hebri-Managed-Request-Id': requestId
+    }, body: JSON.stringify({ stream: false })
   })
-  expect(response.status).toBe(400)
-  const error = (await response.json()).error
-  expect(error.code).toBe(code)
-  if (code === 'reasoning_required') expect(error.message).toBe('Reasoning is required and cannot be disabled.')
-  vi.unstubAllGlobals()
+  expect((await send('not-a-uuid')).status).toBe(400)
+  expect(managedRequest).not.toHaveBeenCalled()
+  const requestId = randomUUID()
+  expect((await send(requestId)).status).toBe(503)
+  expect((await send(requestId)).status).toBe(409)
+  expect(paidIds.size).toBe(1)
+  expect(managedRequest.mock.calls.map(call => call[2])).toEqual([requestId, requestId])
 })
 
 it('cancels the native response reader when the agent disconnects', async () => {
