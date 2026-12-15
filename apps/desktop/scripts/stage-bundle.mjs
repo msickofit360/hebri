@@ -43,7 +43,7 @@ const EXCLUDE_TOP = new Set([
 
 // Directory names skipped anywhere in the tree.
 const EXCLUDE_DIRS = new Set([
-  "node_modules", "__pycache__", ".pytest_cache", ".tmp", ".venv", ".git",
+  "node_modules", "__pycache__", ".pytest_cache", ".tmp", ".venv", ".uv-cache", ".git",
   ".hermes", ".hebri", ".aws", ".ssh",
   "test-results", "playwright-report", "blob-report",
 ]);

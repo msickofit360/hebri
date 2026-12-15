@@ -14,6 +14,7 @@ test('stages runtime files while excluding desktop release output directories', 
   )
   artifacts.push('.env', '.env.production', 'apps/desktop/.env.local', '.hermes/auth.json', '.aws/credentials')
   artifacts.push('apps/desktop/test-results/trace.zip', 'apps/desktop/playwright-report/index.html', 'apps/desktop/blob-report/report.zip', 'apps/desktop/tsconfig.e2e.tsbuildinfo')
+  artifacts.push('.uv-cache/archive-v0/debugpy/inject.exe', 'apps/desktop/.uv-cache/archive-v0/debugpy/inject.exe')
   const runtime = [
     'apps/desktop/electron/release-updater.ts',
     'apps/desktop/release-notes.md',
