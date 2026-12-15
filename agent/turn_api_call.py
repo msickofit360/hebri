@@ -68,7 +68,8 @@ def _should_stream(agent: Any) -> bool:
 def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
-    api_call_count: Any, api_request_id: Any, effective_task_id: Any, turn_id: Any,
+    api_call_count: Any, api_request_id: Any, managed_request_id: Any,
+    effective_task_id: Any, turn_id: Any,
     interrupted: Any,
 ) -> ApiCallVerdict:
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
@@ -87,6 +88,13 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        # Inject after request middleware so no replacement payload can drop the
+        # logical call's identity. Both streaming and ordinary sends use it.
+        if agent.provider == "synapsek" and agent.api_mode == "chat_completions" and managed_request_id:
+            next_api_kwargs = dict(next_api_kwargs)
+            headers = dict(next_api_kwargs.get("extra_headers") or {})
+            headers["X-Hebri-Managed-Request-Id"] = managed_request_id
+            next_api_kwargs["extra_headers"] = headers
         if agent.api_mode == "codex_responses":
             next_api_kwargs = agent._get_transport().preflight_kwargs(
                 next_api_kwargs, allow_stream=False, is_github_responses=agent._is_copilot_url(),
