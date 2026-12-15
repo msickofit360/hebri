@@ -32,6 +32,20 @@ test('legacy callback receives matching errors', async () => {
   await assert.rejects(promisify(glob)(null, {}), TypeError)
 })
 
+test('absolute ASAR walks use source-relative exclusions and preserve an explicit cwd', async t => {
+  const root = await fixture(t)
+  const input = path.join(root, 'input')
+  await fs.mkdir(path.join(input, 'private'), { recursive: true })
+  await fs.writeFile(path.join(input, 'private', 'key.txt'), 'synthetic secret')
+  const main = path.join(input, 'main.js')
+  await fs.writeFile(main, 'public')
+  const pattern = input + '/**/*'
+  for (const options of [{ ignore: ['private/**'] }, { cwd: root, ignore: ['input/private/**'] }]) {
+    assert.deepEqual(await promisify(glob)(pattern, options), [main])
+    assert.deepEqual(glob.sync(pattern, options), [main])
+  }
+})
+
 test('real ASAR packaging completes and excludes private files', { timeout: 10000 }, async t => {
   const root = await fixture(t)
   const input = path.join(root, 'input')

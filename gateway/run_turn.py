@@ -1693,6 +1693,13 @@ class GatewayTurnMixin:
     def _hmwa_add_failed_turn_notice(self, response, notice):
         """Make failed-turn delivery explicit without replacing the provider-specific guidance."""
         response = str(response or "").strip()
+        reference = notice.partition("Request reference: ")[2].split(".", 1)[0]
+        if reference and f"Request reference: {reference}" in response:
+            # The managed error already explains its reference; avoid displaying it twice.
+            action_warning = "Some actions may already have run; verify their effects before continuing."
+            if action_warning in notice and action_warning not in response:
+                return f"{response}\n\n{action_warning}"
+            return response
         return f"{response}\n\n{notice}" if response else notice
 
     def _hmwa_failed_turn_notice(self, agent_result):
@@ -1704,16 +1711,24 @@ class GatewayTurnMixin:
         turn_messages = _current_turn_messages(
             agent_result.get("messages", []) or [], agent_result.get("history_offset", 0),
         )
-        return failed_turn_notice(turn_messages, interrupted=agent_result.get("interrupted") is True)
+        managed_request_id = (
+            agent_result.get("managed_request_id")
+            if agent_result.get("failure_reason") == "managed_request_outcome_unknown" else None
+        )
+        return failed_turn_notice(
+            turn_messages, interrupted=agent_result.get("interrupted") is True,
+            managed_request_id=managed_request_id,
+        )
 
-    async def _hmwa_close_failed_turn(self, session_id, notice):
+    async def _hmwa_close_failed_turn(self, session_id, notice, *, allow_tool_tail=False):
         """Append the gateway-owned assistant boundary iff the durable tail is an open user row.
 
         The tail, not "did the gateway write the user row", is the key: on the primary path the
         agent's turn-start flush already persisted the row (so the platform-id dedupe skips the
         gateway write), and a platform redelivery of an already-closed turn must not stack a
         second assistant row."""
-        if await self.async_session_store.transcript_tail_role(session_id) != "user":
+        tail_role = await self.async_session_store.transcript_tail_role(session_id)
+        if tail_role != "user" and not (allow_tool_tail and tail_role == "tool"):
             return
         await self.async_session_store.append_to_transcript(session_id, {
             "role": "assistant", "content": notice, "timestamp": time.time(), "display_kind": FAILED_TURN_DISPLAY_KIND,
@@ -1872,7 +1887,15 @@ class GatewayTurnMixin:
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                 # Close the failed turn: a user-only tail lets alternation repair merge this request
                 # into an unrelated future message and replay stale side effects (#107070).
-                await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result))
+                result_tail = agent_result.get("messages") or []
+                allow_tool_tail = bool(
+                    agent_result.get("failure_reason") == "managed_request_outcome_unknown"
+                    and agent_result.get("managed_request_id") and result_tail
+                    and isinstance(result_tail[-1], dict) and result_tail[-1].get("role") == "tool"
+                )
+                await self._hmwa_close_failed_turn(
+                    sid, self._hmwa_failed_turn_notice(agent_result), allow_tool_tail=allow_tool_tail,
+                )
             else:
                 # Only the NEW messages: history_offset (what the agent saw), not len(history), which
                 # counts session_meta entries stripped before the agent saw them.

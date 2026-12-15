@@ -65,6 +65,18 @@ export async function startSynapsekInferenceBridge(account: ManagedAccount) {
       return
     }
 
+    const suppliedRequestId = completion ? req.headers['x-hebri-managed-request-id'] : undefined
+
+    if (
+      suppliedRequestId !== undefined &&
+      (typeof suppliedRequestId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(suppliedRequestId))
+    ) {
+      fail(400, 'invalid_request_id')
+
+      return
+    }
+
     const cancelled = new AbortController()
 
     const disconnect = () => {
@@ -138,7 +150,7 @@ export async function startSynapsekInferenceBridge(account: ManagedAccount) {
       const result = await account.managedRequest(
         models ? 'models' : 'completion',
         body,
-        randomUUID(),
+        typeof suppliedRequestId === 'string' ? suppliedRequestId : randomUUID(),
         owner,
         cancelled.signal
       )

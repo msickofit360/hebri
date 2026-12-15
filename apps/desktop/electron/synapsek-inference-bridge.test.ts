@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { AccountError } from './synapsek-account'
@@ -87,6 +89,47 @@ it.each([
 
   if (code === 'reasoning_required') {expect(error.message).toBe('Reasoning is required and cannot be disabled.')}
   vi.unstubAllGlobals()
+})
+
+it('preserves a managed request identity after a lost response and rejects invalid identities', async () => {
+  const paidIds = new Set<string>()
+
+  const managedRequest = vi.fn(async (_action: string, _body: unknown, requestId?: string) => {
+    if (paidIds.has(requestId!)) {
+      throw new AccountError('request_already_submitted')
+    }
+
+    paidIds.add(requestId!)
+    throw new AccountError('managed_inference_unavailable') // accepted; response was lost
+  })
+
+  const bridge = await startSynapsekInferenceBridge({
+    status: async () => ({ state: 'signed_in', account: { userId: 'qa' } }),
+    managedRequest
+  })
+
+  close = bridge.close
+
+  const send = (requestId: string) =>
+    fetch(`${bridge.env.HEBRI_SYNAPSEK_BRIDGE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bridge.env.HEBRI_SYNAPSEK_BRIDGE_TOKEN}`,
+        'Content-Type': 'application/json',
+        'X-Hebri-Managed-Request-Id': requestId
+      },
+      body: JSON.stringify({ stream: false })
+    })
+
+  expect((await send('not-a-uuid')).status).toBe(400)
+  expect(managedRequest).not.toHaveBeenCalled()
+
+  const requestId = randomUUID()
+
+  expect((await send(requestId)).status).toBe(503)
+  expect((await send(requestId)).status).toBe(409)
+  expect(paidIds.size).toBe(1)
+  expect(managedRequest.mock.calls.map(call => call[2])).toEqual([requestId, requestId])
 })
 
 it('cancels the native response reader when the agent disconnects', async () => {

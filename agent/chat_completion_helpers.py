@@ -3186,6 +3186,11 @@ class _StreamingCall(StreamingWaitMonitor):
         full_content = "".join(content_parts) or None
         full_reasoning = "".join(reasoning_parts) or None
         mock_tool_calls, has_truncated_tool_args = self._assemble_tool_calls(tool_calls_acc, finish_reason)
+        # A managed stream without a final frame has no confirmed outcome.
+        # Do not invent a length limit or execute a partial tool call.
+        if finish_reason is None and getattr(self.agent, "provider", None) == "synapsek":
+            raise ProviderStreamError(status_code=None, raw_text="",
+                                      body={"error": {"code": "managed_inference_unavailable"}})
         # Zero-chunk guard: nothing usable = upstream error / malformed SSE.
         if finish_reason is None and not content_parts and not reasoning_parts and not refusal_parts and not tool_calls_acc:
             raise EmptyStreamError(
@@ -3408,6 +3413,11 @@ class _StreamingCall(StreamingWaitMonitor):
         # poll loop raises InterruptedError).
         if self._request_cancelled["value"]:
             logger.debug("Streaming worker caught %s after request cancellation — exiting without retry.", type(e).__name__)
+            return False
+        # The managed turn owns retry decisions and the operator reference.
+        # A second stream or continuation here can create another paid request.
+        if getattr(self.agent, "provider", None) == "synapsek":
+            self.result["error"] = e
             return False
         _is_timeout = isinstance(e, (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout))
         # ReadError: abort/reset mid-body (stale-kill shutdown under a parked reader,
@@ -3729,6 +3739,9 @@ class _StreamingCall(StreamingWaitMonitor):
             raise InterruptedError("Agent interrupted during streaming API call (post-worker)")
         if self.result["error"] is not None:
             if self.deltas_were_sent["yes"]:
+                if getattr(self.agent, "provider", None) == "synapsek":
+                    raise ProviderStreamError(status_code=None, raw_text="",
+                                              body={"error": {"code": "managed_inference_unavailable"}}) from self.result["error"]
                 return self._partial_stream_stub()
             raise self.result["error"]
         if self.result["response"] is not None:

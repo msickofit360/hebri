@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import sys
+import uuid
 
 import httpx
 import pytest
@@ -192,6 +193,116 @@ def test_bridge_auth_retries_owner_binding_and_tool_stream(tmp_path, monkeypatch
         server.shutdown(); server.server_close()
 
 
+def test_managed_bridge_preserves_one_paid_request_identity_after_lost_response(tmp_path):
+    from hermes_cli.synapsek_bridge import start_bridge
+    from hermes_cli.synapsek_account import AccountError
+
+    paid_ids = set()
+    seen_ids = []
+
+    def account(action, **kwargs):
+        if action == "status":
+            return {"state": "signed_in", "account": {"userId": "test-owner"}}
+        if kwargs["body"].get("too_large"):
+            raise AccountError("request_too_large")
+        request_id = kwargs["request_id"]
+        seen_ids.append(request_id)
+        if request_id in paid_ids:
+            raise AccountError("request_already_submitted")
+        paid_ids.add(request_id)
+        raise RuntimeError("accepted, but response lost")
+
+    server, credentials = start_bridge(tmp_path, account)
+    headers = {"Authorization": f"Bearer {credentials['api_key']}",
+               "X-Hebri-Managed-Request-Id": str(uuid.uuid4())}
+    try:
+        with httpx.Client(base_url=credentials["base_url"], trust_env=False) as client:
+            invalid = client.post("/chat/completions", headers={**headers,
+                                  "X-Hebri-Managed-Request-Id": "invalid"}, json={"stream": False})
+            assert invalid.status_code == 400
+            assert not seen_ids
+            oversized = client.post("/chat/completions", headers=headers, json={"stream": False, "too_large": True})
+            assert oversized.status_code == 413
+            assert not seen_ids
+            assert client.post("/chat/completions", headers=headers, json={"stream": False}).status_code == 503
+            assert client.post("/chat/completions", headers=headers, json={"stream": False}).status_code == 409
+        assert seen_ids == [headers["X-Hebri-Managed-Request-Id"]] * 2
+        assert paid_ids == {headers["X-Hebri-Managed-Request-Id"]}
+    finally:
+        server.shutdown(); server.server_close()
+
+
+@pytest.mark.parametrize("bridge_error", [
+    None, "usage_settlement_pending", "managed_inference_unavailable", "account_unavailable", "invalid_response",
+])
+def test_managed_agent_stops_uncertain_result_without_retry_or_fallback(tmp_path, bridge_error):
+    from hermes_cli.synapsek_account import AccountError
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    from hermes_cli.synapsek_bridge import start_bridge
+    from hermes_state import SessionDB
+    from run_agent import AIAgent
+
+    paid_ids = []
+
+    def account(action, **kwargs):
+        if action == "status":
+            return {"state": "signed_in", "account": {"userId": "test-owner"}}
+        paid_ids.append(kwargs["request_id"])
+        if bridge_error:
+            raise AccountError(bridge_error)
+        raise RuntimeError("accepted, but response lost")
+
+    server, credentials = start_bridge(tmp_path, account)
+    home_token = set_hermes_home_override(tmp_path)
+    # Title generation is an independent model call. Isolate the paid turn here.
+    (tmp_path / "config.yaml").write_text(
+        "agent:\n  api_max_retries: 3\n  auto_recovery_cycles: 0\n"
+        "auxiliary:\n  title_generation:\n    enabled: false\n"
+    )
+    db_path = tmp_path / "sessions.db"
+    session_db = SessionDB(db_path)
+    agent = None
+    try:
+        agent = AIAgent(model="synapsek-auto", provider="synapsek",
+                        api_key=credentials["api_key"], base_url=credentials["base_url"],
+                        fallback_model={"provider": "custom", "model": "fallback-fixture",
+                                        "base_url": "http://127.0.0.1:9/v1", "api_key": "fixture"},
+                        enabled_toolsets=[], quiet_mode=True, skip_memory=True,
+                        skip_context_files=True, skip_background_review=True,
+                        max_tokens=256, session_id="managed-recovery-test", session_db=session_db)
+        result = agent.run_conversation("Give a short answer.")
+        assert result["failure_reason"] == "managed_request_outcome_unknown"
+        assert result["failure_retryable"] is False
+        assert agent.provider == "synapsek"
+        assert len(paid_ids) == 1
+        assert uuid.UUID(paid_ids[0]).version == 4
+        assert result["managed_request_id"] == paid_ids[0]
+        assert paid_ids[0] in result["final_response"]
+        assert "may have been accepted" in result["final_response"]
+
+        # The notice must survive a fresh store open after this agent exits;
+        # otherwise the user has no way to identify the uncertain paid call.
+        agent.close()
+        agent = None
+        session_db.close()
+        session_db = None
+        reopened = SessionDB(db_path, read_only=True)
+        try:
+            saved = reopened.get_messages("managed-recovery-test")
+            assert saved[-1]["role"] == "assistant"
+            assert saved[-1]["display_kind"] == "failed_turn"
+            assert paid_ids[0] in saved[-1]["content"]
+            assert "may have been accepted" in saved[-1]["content"]
+            assert "not processed" not in saved[-1]["content"]
+        finally:
+            reopened.close()
+    finally:
+        agent and agent.close()
+        session_db and session_db.close()
+        reset_hermes_home_override(home_token)
+        server.shutdown(); server.server_close()
+
+
 @pytest.mark.parametrize(("previous_model", "retained"), [
     ("anthropic/claude-sonnet-4", {}),
     ({"provider": "custom", "base_url": "https://old.invalid", "context_length": 32000},
@@ -301,3 +412,83 @@ def test_model_picker_never_persists_inference_capability(tmp_path, monkeypatch)
     config = yaml.safe_load(text)
     assert config["model"]["provider"] == "synapsek"
     assert config["model"]["default"] == "synapsek-auto"
+
+
+@pytest.mark.parametrize("ending", ["settlement_pending", "partial_tool", "missing_finish", "early_eof", "complete"])
+def test_managed_agent_does_not_continue_an_uncertain_stream(tmp_path, ending, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from run_agent import AIAgent
+
+    calls = []
+
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            # Model metadata discovery is independent of a paid completion.
+            if self.path != "/v1/chat/completions":
+                self.send_error(404)
+                return
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.headers.get("X-Hebri-Managed-Request-Id"), body.get("stream")))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            base = {"id": "gen-fixture", "object": "chat.completion.chunk", "created": 1, "model": "synapsek-auto"}
+            first = {"index": 0, "delta": {"role": "assistant", "content": "Fixture"}, "finish_reason": None}
+            if ending == "partial_tool":
+                first["delta"] = {"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": "fixture-call", "type": "function",
+                     "function": {"name": "read_file", "arguments": '{"path":'}}]}
+            frames = [{**base, "choices": [first]}]
+            if ending == "early_eof":
+                frames = [{"error": {"type": "synapsek_error", "message": "unexpected EOF"}}]
+            elif ending in {"settlement_pending", "partial_tool"}:
+                frames.append({"error": {"type": "synapsek_error", "code": "usage_settlement_pending",
+                                          "message": "usage_settlement_pending"}})
+            elif ending == "complete":
+                frames.append({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+            for frame in frames:
+                self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode())
+            if ending not in {"settlement_pending", "partial_tool", "early_eof"}:
+                self.wfile.write(b"data: [DONE]\n\n")
+
+    (tmp_path / "config.yaml").write_text("auxiliary:\n  title_generation:\n    enabled: false\n")
+    home_token = set_hermes_home_override(tmp_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    agent = None
+    try:
+        agent = AIAgent(model="synapsek-auto", provider="synapsek", api_key="fixture",
+                        base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                        enabled_toolsets=["file"] if ending == "partial_tool" else [],
+                        quiet_mode=True, skip_memory=True, skip_context_files=True, skip_background_review=True,
+                        max_tokens=256, stream_delta_callback=lambda *_: None)
+        executed = []
+        monkeypatch.setattr(agent, "_execute_tool_calls", lambda *args, **kwargs: executed.append(True))
+        history = None
+        if ending == "early_eof":
+            # A transport failure in a long conversation can resemble overflow.
+            history = [{"role": role, "content": f"Example {i}"} for i in range(105) for role in ("user", "assistant")]
+        result = agent.run_conversation("Give a short answer.", conversation_history=history)
+        assert not executed
+        assert len(calls) == 1 and calls[0][1] is True
+        if ending == "complete":
+            assert result["completed"] and "Fixture" in result["final_response"]
+        else:
+            assert result["failure_reason"] == "managed_request_outcome_unknown"
+            assert result["failure_retryable"] is False
+            assert result["managed_request_id"] == calls[0][0]
+            assert calls[0][0] in result["final_response"]
+    finally:
+        if agent:
+            agent.close()
+        reset_hermes_home_override(home_token)
+        server.shutdown()
+        server.server_close()
+        worker.join()

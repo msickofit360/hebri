@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'vitest'
 
-test('stages runtime files while excluding desktop release output directories', () => {
+test('stages runtime files while excluding local caches and release output', () => {
   const repo = mkdtempSync(join(tmpdir(), 'hebri-source-stage-'))
   const scriptPath = join(repo, 'apps/desktop/scripts/stage-bundle.mjs')
   const output = join(repo, 'apps/desktop/build/hebri-source')
@@ -14,6 +14,10 @@ test('stages runtime files while excluding desktop release output directories', 
   )
   artifacts.push('.env', '.env.production', 'apps/desktop/.env.local', '.hermes/auth.json', '.aws/credentials')
   artifacts.push('apps/desktop/test-results/trace.zip', 'apps/desktop/playwright-report/index.html', 'apps/desktop/blob-report/report.zip', 'apps/desktop/tsconfig.e2e.tsbuildinfo')
+  artifacts.push('.uv-cache/archive-v0/debugpy/inject.exe', 'apps/desktop/.uv-cache/archive-v0/debugpy/inject.exe')
+  artifacts.push('.ruff_cache/cache.db', 'apps/desktop/.ruff_cache/cache.db')
+  artifacts.push('test_durations.json', '%SystemDrive%/ProgramData/Microsoft/Windows/Caches/cversions.2.db')
+  artifacts.push('hermes_agent.egg-info/PKG-INFO', 'apps/desktop/local.egg-info/PKG-INFO')
   const runtime = [
     'apps/desktop/electron/release-updater.ts',
     'apps/desktop/release-notes.md',

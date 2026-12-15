@@ -15,7 +15,9 @@ import ssl
 import time
 from typing import Any, Dict, Optional
 
-from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import (
+    RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_error_body, _extract_error_code, classify_api_error,
+)
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_recovery import (
     _NONRETRYABLE_LABELS, abort_turn_on_interrupt, compute_error_backoff, interruptible_backoff_sleep,
@@ -53,7 +55,8 @@ def handle_api_error(
     api_messages: Any, api_kwargs: Any, system_message: Any, active_system_prompt: Any,
     conversation_history: Any, approx_tokens: Any, retry_count: Any, max_retries: Any,
     compression_attempts: Any, max_compression_attempts: Any, api_call_count: Any,
-    api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
+    api_request_id: Any, managed_request_id: Any, api_start_time: Any,
+    effective_task_id: Any, turn_id: Any,
 ) -> ApiErrorVerdict:
     """Recover from ``api_error`` in the original order. Every fallback activation must leave
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
@@ -126,6 +129,36 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
+
+    # An accepted managed generation can lose its response. A fresh attempt or a
+    # fallback provider could then charge again, even if the local SDK retry guard
+    # blocked retries on the same HTTP call. Only a confirmed pre-reservation
+    # rejection (such as 413) may enter the ordinary recovery ladder.
+    if getattr(agent, "provider", None) == "synapsek" and (
+        status_code == 409
+        or status_code is not None and status_code >= 500
+        # Both bridges can surface a pending settlement or a missing response
+        # as a 400. The error code still indicates an uncertain paid outcome.
+        or _extract_error_code(_extract_error_body(api_error)) in {
+            "usage_settlement_pending", "managed_inference_unavailable",
+            "account_unavailable", "invalid_response",
+        }
+        # In a long session a dropped connection can be classified as context
+        # overflow. Without an HTTP response it is unsafe to assume a rejection.
+        or status_code is None and not _is_local_validation_error(api_error)
+    ):
+        summary = (
+            "The managed request may have been accepted, but Hebri did not receive its result. "
+            "Hebri stopped without retrying or switching providers. "
+            f"Request reference: {managed_request_id}. Keep this reference for support. "
+            "An unknown or pending usage status does not make a retry safe."
+        )
+        return _verdict("return", {
+            "final_response": summary, "messages": messages, "api_calls": api_call_count,
+            "completed": False, "failed": True, "error": summary,
+            "failure_reason": "managed_request_outcome_unknown", "failure_retryable": False,
+            "managed_request_id": managed_request_id,
+        })
 
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,

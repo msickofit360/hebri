@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
@@ -1389,6 +1390,7 @@ class _LoopState:
     response: Any = None  # None when every retry failed
     api_kwargs: Any = None  # None until built; read by the except handlers
     api_request_id: Any = None
+    managed_request_id: Any = None
     _original_api_kwargs: Any = None
     _llm_middleware_trace: Any = None
     api_duration: Any = None
@@ -1576,6 +1578,7 @@ def _run_conversation_turn(
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
         s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
+        s.managed_request_id = str(uuid.uuid4()) if agent.provider == "synapsek" else None
 
         early_result = _run_api_retry_loop(agent, s)
         if early_result is not None:
@@ -1695,14 +1698,31 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
         if not isinstance(messages, list) or not messages or db is None or not session_id:
             return
-        if getattr(agent, "_persist_disabled", False) or db.latest_conversation_role(session_id) != "user":
+        managed_request_id = (
+            result.get("managed_request_id")
+            if result.get("failure_reason") == "managed_request_outcome_unknown" else None
+        )
+        durable_tail_role = db.latest_conversation_role(session_id)
+        # A tool result can be the last durable row when a later paid model response is lost.
+        # Close that turn too, but only when the live result has the same tool tail. An existing
+        # assistant boundary remains idempotent and must never acquire a duplicate notice.
+        uncertain_tool_tail = (
+            managed_request_id and durable_tail_role == "tool"
+            and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool"
+        )
+        if getattr(agent, "_persist_disabled", False) or not (
+            durable_tail_role == "user" or uncertain_tool_tail
+        ):
             return
         # Scope the "did a tool run" scan to this turn when its boundary is proven; otherwise
         # hedge over the whole list rather than under-report a possible side effect.
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
         append_message(messages, {
-            "role": "assistant", "content": failed_turn_notice(turn_messages, interrupted=result.get("interrupted") is True), "display_kind": FAILED_TURN_DISPLAY_KIND,
+            "role": "assistant", "content": failed_turn_notice(
+                turn_messages, interrupted=result.get("interrupted") is True,
+                managed_request_id=managed_request_id,
+            ), "display_kind": FAILED_TURN_DISPLAY_KIND,
         })
         agent._flush_messages_to_session_db(messages)
     except Exception:

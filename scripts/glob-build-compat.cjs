@@ -3,20 +3,28 @@
 // Use the documented unbundled export so matching uses our audited minimatch
 // dependency. The prebundled export fails the Windows brace-root exclusion test.
 const modern = require('glob/raw')
+const path = require('node:path')
 
-function options(value) {
+function options(pattern, value) {
   // glob 7 treated backslashes as path separators on Windows.
-  return { windowsPathsNoEscape: process.platform === 'win32', ...value }
+  const opts = { windowsPathsNoEscape: process.platform === 'win32', ...value }
+  // ASAR passes an absolute source tree. Outside the build directory, relative
+  // ignore rules otherwise see leading '..' segments that globstar cannot match.
+  if (opts.cwd == null && opts.ignore && typeof pattern === 'string' &&
+      path.isAbsolute(pattern) && pattern.endsWith('/**/*')) {
+    opts.cwd = path.dirname(path.dirname(pattern))
+  }
+  return opts
 }
 
 function glob(pattern, value, callback) {
   if (typeof value === 'function') { callback = value; value = {} }
-  const task = Promise.resolve().then(() => modern.glob(pattern, options(value)))
+  const task = Promise.resolve().then(() => modern.glob(pattern, options(pattern, value)))
   if (callback) { task.then(result => callback(null, result), callback); return }
   return task
 }
 
 glob.glob = glob
-glob.sync = (pattern, value) => modern.globSync(pattern, options(value))
-glob.hasMagic = (pattern, value) => modern.hasMagic(pattern, options(value))
+glob.sync = (pattern, value) => modern.globSync(pattern, options(pattern, value))
+glob.hasMagic = (pattern, value) => modern.hasMagic(pattern, options(pattern, value))
 module.exports = glob

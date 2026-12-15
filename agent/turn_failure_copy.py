@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
+from uuid import UUID
 
 from agent.error_classifier import FailoverReason
 from hermes_constants import display_hermes_home
@@ -62,13 +63,40 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     return None
 
 
-def failed_turn_notice(turn_messages: Any, *, interrupted: bool = False) -> str:
+def failed_turn_notice(
+    turn_messages: Any, *, interrupted: bool = False, managed_request_id: Optional[str] = None,
+) -> str:
     """Boundary copy for a failed turn: never claim "not processed" when a tool may have run."""
-    for row in turn_messages or ():
-        if isinstance(row, dict) and (
+    actions_may_have_run = any(
+        isinstance(row, dict) and (
             row.get("role") == "tool" or (row.get("role") == "assistant" and row.get("tool_calls"))
-        ):
-            return PARTIAL_STOPPED_TURN_NOTICE if interrupted else PARTIAL_FAILED_TURN_NOTICE
+        )
+        for row in (turn_messages or ())
+    )
+    if managed_request_id and not interrupted:
+        action_warning = (
+            "Some actions may already have run; verify their effects before continuing. "
+            if actions_may_have_run else ""
+        )
+        try:
+            parsed = UUID(managed_request_id)
+            if parsed.version == 4 and str(parsed) == managed_request_id:
+                return (
+                    "The managed request may have been accepted. "
+                    f"{action_warning}"
+                    f"Request reference: {managed_request_id}. "
+                    "Keep this reference for support. An unknown or pending usage status "
+                    "does not make a retry safe."
+                )
+        except (TypeError, ValueError):
+            pass
+        return (
+            f"The managed request may have been accepted. {action_warning}"
+            "Keep the reference for support. An unknown or pending usage status "
+            "does not make a retry safe."
+        )
+    if actions_may_have_run:
+        return PARTIAL_STOPPED_TURN_NOTICE if interrupted else PARTIAL_FAILED_TURN_NOTICE
     return STOPPED_TURN_NOTICE if interrupted else FAILED_TURN_NOTICE
 
 
