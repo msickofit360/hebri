@@ -67,23 +67,36 @@ def failed_turn_notice(
     turn_messages: Any, *, interrupted: bool = False, managed_request_id: Optional[str] = None,
 ) -> str:
     """Boundary copy for a failed turn: never claim "not processed" when a tool may have run."""
+    actions_may_have_run = any(
+        isinstance(row, dict) and (
+            row.get("role") == "tool" or (row.get("role") == "assistant" and row.get("tool_calls"))
+        )
+        for row in (turn_messages or ())
+    )
     if managed_request_id and not interrupted:
+        action_warning = (
+            "Some actions may already have run; verify their effects before continuing. "
+            if actions_may_have_run else ""
+        )
         try:
             parsed = UUID(managed_request_id)
             if parsed.version == 4 and str(parsed) == managed_request_id:
                 return (
                     "The managed request may have been accepted. "
+                    f"{action_warning}"
                     f"Request reference: {managed_request_id}. "
-                    "Check account usage before another paid request."
+                    "Keep this reference for support. An unknown or pending usage status "
+                    "does not make a retry safe."
                 )
         except (TypeError, ValueError):
             pass
-        return "The managed request may have been accepted. Check account usage before trying again."
-    for row in turn_messages or ():
-        if isinstance(row, dict) and (
-            row.get("role") == "tool" or (row.get("role") == "assistant" and row.get("tool_calls"))
-        ):
-            return PARTIAL_STOPPED_TURN_NOTICE if interrupted else PARTIAL_FAILED_TURN_NOTICE
+        return (
+            f"The managed request may have been accepted. {action_warning}"
+            "Keep the reference for support. An unknown or pending usage status "
+            "does not make a retry safe."
+        )
+    if actions_may_have_run:
+        return PARTIAL_STOPPED_TURN_NOTICE if interrupted else PARTIAL_FAILED_TURN_NOTICE
     return STOPPED_TURN_NOTICE if interrupted else FAILED_TURN_NOTICE
 
 

@@ -144,8 +144,8 @@ def handle_api_error(
         summary = (
             "The managed request may have been accepted, but Hebri did not receive its result. "
             "Hebri stopped without retrying or switching providers. "
-            f"Request reference: {managed_request_id}. Keep this reference so account usage can "
-            "be checked before another paid request."
+            f"Request reference: {managed_request_id}. Keep this reference for support. "
+            "An unknown or pending usage status does not make a retry safe."
         )
         return _verdict("return", {
             "final_response": summary, "messages": messages, "api_calls": api_call_count,
