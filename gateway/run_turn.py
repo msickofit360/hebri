@@ -1704,7 +1704,14 @@ class GatewayTurnMixin:
         turn_messages = _current_turn_messages(
             agent_result.get("messages", []) or [], agent_result.get("history_offset", 0),
         )
-        return failed_turn_notice(turn_messages, interrupted=agent_result.get("interrupted") is True)
+        managed_request_id = (
+            agent_result.get("managed_request_id")
+            if agent_result.get("failure_reason") == "managed_request_outcome_unknown" else None
+        )
+        return failed_turn_notice(
+            turn_messages, interrupted=agent_result.get("interrupted") is True,
+            managed_request_id=managed_request_id,
+        )
 
     async def _hmwa_close_failed_turn(self, session_id, notice):
         """Append the gateway-owned assistant boundary iff the durable tail is an open user row.

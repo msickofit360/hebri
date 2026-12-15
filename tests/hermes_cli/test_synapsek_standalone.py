@@ -235,6 +235,7 @@ def test_managed_bridge_preserves_one_paid_request_identity_after_lost_response(
 def test_managed_agent_stops_uncertain_result_without_retry_or_fallback(tmp_path):
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
     from hermes_cli.synapsek_bridge import start_bridge
+    from hermes_state import SessionDB
     from run_agent import AIAgent
 
     paid_ids = []
@@ -248,6 +249,8 @@ def test_managed_agent_stops_uncertain_result_without_retry_or_fallback(tmp_path
     server, credentials = start_bridge(tmp_path, account)
     home_token = set_hermes_home_override(tmp_path)
     (tmp_path / "config.yaml").write_text("agent:\n  api_max_retries: 3\n  auto_recovery_cycles: 0\n")
+    db_path = tmp_path / "sessions.db"
+    session_db = SessionDB(db_path)
     agent = None
     try:
         agent = AIAgent(model="synapsek-auto", provider="synapsek",
@@ -256,15 +259,36 @@ def test_managed_agent_stops_uncertain_result_without_retry_or_fallback(tmp_path
                                         "base_url": "http://127.0.0.1:9/v1", "api_key": "fixture"},
                         enabled_toolsets=[], quiet_mode=True, skip_memory=True,
                         skip_context_files=True, skip_background_review=True,
-                        max_tokens=256, session_id="managed-recovery-test")
+                        max_tokens=256, session_id="managed-recovery-test", session_db=session_db)
         result = agent.run_conversation("Give a short answer.")
         assert result["failure_reason"] == "managed_request_outcome_unknown"
         assert result["failure_retryable"] is False
         assert agent.provider == "synapsek"
         assert len(paid_ids) == 1
         assert uuid.UUID(paid_ids[0]).version == 4
+        assert result["managed_request_id"] == paid_ids[0]
+        assert paid_ids[0] in result["final_response"]
+        assert "may have been accepted" in result["final_response"]
+
+        # The notice must survive a fresh store open after this agent exits;
+        # otherwise the user has no way to identify the uncertain paid call.
+        agent.close()
+        agent = None
+        session_db.close()
+        session_db = None
+        reopened = SessionDB(db_path, read_only=True)
+        try:
+            saved = reopened.get_messages("managed-recovery-test")
+            assert saved[-1]["role"] == "assistant"
+            assert saved[-1]["display_kind"] == "failed_turn"
+            assert paid_ids[0] in saved[-1]["content"]
+            assert "may have been accepted" in saved[-1]["content"]
+            assert "not processed" not in saved[-1]["content"]
+        finally:
+            reopened.close()
     finally:
         agent and agent.close()
+        session_db and session_db.close()
         reset_hermes_home_override(home_token)
         server.shutdown(); server.server_close()
 

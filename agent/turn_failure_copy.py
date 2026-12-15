@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
+from uuid import UUID
 
 from agent.error_classifier import FailoverReason
 from hermes_constants import display_hermes_home
@@ -62,8 +63,22 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     return None
 
 
-def failed_turn_notice(turn_messages: Any, *, interrupted: bool = False) -> str:
+def failed_turn_notice(
+    turn_messages: Any, *, interrupted: bool = False, managed_request_id: Optional[str] = None,
+) -> str:
     """Boundary copy for a failed turn: never claim "not processed" when a tool may have run."""
+    if managed_request_id and not interrupted:
+        try:
+            parsed = UUID(managed_request_id)
+            if parsed.version == 4 and str(parsed) == managed_request_id:
+                return (
+                    "The managed request may have been accepted. "
+                    f"Request reference: {managed_request_id}. "
+                    "Check account usage before another paid request."
+                )
+        except (TypeError, ValueError):
+            pass
+        return "The managed request may have been accepted. Check account usage before trying again."
     for row in turn_messages or ():
         if isinstance(row, dict) and (
             row.get("role") == "tool" or (row.get("role") == "assistant" and row.get("tool_calls"))

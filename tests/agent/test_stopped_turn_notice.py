@@ -29,3 +29,21 @@ def test_gateway_uses_same_stop_contract():
     assert GatewayTurnMixin._hmwa_failed_turn_notice(None,result) == STOPPED_TURN_NOTICE
     result['messages'].append({'role':'tool','content':'saved'})
     assert GatewayTurnMixin._hmwa_failed_turn_notice(None,result) == PARTIAL_STOPPED_TURN_NOTICE
+
+
+def test_uncertain_managed_request_keeps_a_safe_reference_in_failed_turn_notice():
+    from gateway.run_turn import GatewayTurnMixin
+
+    request_id = 'e4bf0e40-9df3-4616-82d1-3bcbe39f172d'
+    result = {
+        'failure_reason': 'managed_request_outcome_unknown',
+        'managed_request_id': request_id,
+        'messages': [{'role': 'user', 'content': 'Prepare an invoice summary'}],
+        'history_offset': 0,
+    }
+    notice = failed_turn_notice(result['messages'], managed_request_id=request_id)
+    assert request_id in notice
+    assert 'may have been accepted' in notice
+    assert 'not processed' not in notice
+    assert GatewayTurnMixin._hmwa_failed_turn_notice(None, result) == notice
+    assert request_id not in failed_turn_notice(result['messages'], managed_request_id='untrusted text')

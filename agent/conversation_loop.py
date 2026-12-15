@@ -1704,8 +1704,15 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         # hedge over the whole list rather than under-report a possible side effect.
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
+        managed_request_id = (
+            result.get("managed_request_id")
+            if result.get("failure_reason") == "managed_request_outcome_unknown" else None
+        )
         append_message(messages, {
-            "role": "assistant", "content": failed_turn_notice(turn_messages, interrupted=result.get("interrupted") is True), "display_kind": FAILED_TURN_DISPLAY_KIND,
+            "role": "assistant", "content": failed_turn_notice(
+                turn_messages, interrupted=result.get("interrupted") is True,
+                managed_request_id=managed_request_id,
+            ), "display_kind": FAILED_TURN_DISPLAY_KIND,
         })
         agent._flush_messages_to_session_db(messages)
     except Exception:

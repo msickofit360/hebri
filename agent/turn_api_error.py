@@ -53,7 +53,8 @@ def handle_api_error(
     api_messages: Any, api_kwargs: Any, system_message: Any, active_system_prompt: Any,
     conversation_history: Any, approx_tokens: Any, retry_count: Any, max_retries: Any,
     compression_attempts: Any, max_compression_attempts: Any, api_call_count: Any,
-    api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
+    api_request_id: Any, managed_request_id: Any, api_start_time: Any,
+    effective_task_id: Any, turn_id: Any,
 ) -> ApiErrorVerdict:
     """Recover from ``api_error`` in the original order. Every fallback activation must leave
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
@@ -141,13 +142,16 @@ def handle_api_error(
         )
     ):
         summary = (
-            "The managed request outcome could not be confirmed. Hebri stopped without "
-            "retrying or switching providers. Check account usage before starting a new request."
+            "The managed request may have been accepted, but Hebri did not receive its result. "
+            "Hebri stopped without retrying or switching providers. "
+            f"Request reference: {managed_request_id}. Keep this reference so account usage can "
+            "be checked before another paid request."
         )
         return _verdict("return", {
             "final_response": summary, "messages": messages, "api_calls": api_call_count,
             "completed": False, "failed": True, "error": summary,
             "failure_reason": "managed_request_outcome_unknown", "failure_retryable": False,
+            "managed_request_id": managed_request_id,
         })
 
     _recovered, recovered_with_pool = recover_after_classification(
