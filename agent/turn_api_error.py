@@ -15,7 +15,9 @@ import ssl
 import time
 from typing import Any, Dict, Optional
 
-from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import (
+    RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_error_body, _extract_error_code, classify_api_error,
+)
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_recovery import (
     _NONRETRYABLE_LABELS, abort_turn_on_interrupt, compute_error_backoff, interruptible_backoff_sleep,
@@ -135,11 +137,15 @@ def handle_api_error(
     if getattr(agent, "provider", None) == "synapsek" and (
         status_code == 409
         or status_code is not None and status_code >= 500
-        or status_code is None and (
-            classified.reason in {
-                FailoverReason.timeout, FailoverReason.server_error, FailoverReason.overloaded,
-            } or classified.reason == FailoverReason.unknown and not _is_local_validation_error(api_error)
-        )
+        # Both bridges can surface a pending settlement or a missing response
+        # as a 400. The error code still indicates an uncertain paid outcome.
+        or _extract_error_code(_extract_error_body(api_error)) in {
+            "usage_settlement_pending", "managed_inference_unavailable",
+            "account_unavailable", "invalid_response",
+        }
+        # In a long session a dropped connection can be classified as context
+        # overflow. Without an HTTP response it is unsafe to assume a rejection.
+        or status_code is None and not _is_local_validation_error(api_error)
     ):
         summary = (
             "The managed request may have been accepted, but Hebri did not receive its result. "
